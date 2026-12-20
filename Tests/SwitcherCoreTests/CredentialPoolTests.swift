@@ -279,6 +279,10 @@ private actor PoolMockClient: AccountClient {
         )
     }
 
+    func consumeResetCredit(profileHome: URL, creditID: String, idempotencyKey: String) async throws -> ResetCreditOutcome {
+        .noCredit
+    }
+
     func login(profileHome: URL) async throws -> AccountIdentity {
         throw CodexClientError.loginFailed("Fixture login is disabled.")
     }
