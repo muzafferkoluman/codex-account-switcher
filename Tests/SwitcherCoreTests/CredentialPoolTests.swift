@@ -176,12 +176,28 @@ struct CredentialPoolTests {
 
     @MainActor
     @Test func controllerPersistsPoolAndRotatesBetweenSavedAccounts() async throws {
-        let fixture = try ControllerFixture()
-        defer { fixture.clean() }
-        try fixture.writeActiveCredential()
-        await fixture.model.start()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("switcher-pool-test-\(UUID())")
+        let active = root.appendingPathComponent("active")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: active, withIntermediateDirectories: true)
 
-        let first = try #require(fixture.model.activeAccountID)
+        let store = AccountStore(baseURL: root.appendingPathComponent("store"), activeHomeURL: active)
+        let client = PoolMockClient()
+        let model = AccountController(
+            store: store,
+            codex: client,
+            switchService: SwitchService(desktop: NoopDesktop(), store: store, codex: client)
+        )
+
+        try TestAuthFixture.authJSON(
+            accountID: "demo-account",
+            email: "demo@example.test",
+            accessToken: "fixture-token-1"
+        ).write(to: active.appendingPathComponent("auth.json"))
+
+        await model.start()
+        let first = try #require(model.activeAccountID)
+
         let secondID = UUID()
         let secondProfile = AccountProfile(
             id: secondID,
@@ -191,17 +207,22 @@ struct CredentialPoolTests {
             accountID: "account-second",
             createdAt: Date()
         )
-        let secondHome = try await fixture.store.createProfileDirectory(id: secondID)
-        try Data(#"{"tokens":{"account_id":"account-second"}}"#.utf8).write(to: secondHome.appendingPathComponent("auth.json"))
-        try await fixture.store.addProfile(secondProfile)
-        await fixture.model.registerCurrentAccount()
-        await fixture.model.waitForWeeklyUsageRefresh()
+        let secondHome = try await store.createProfileDirectory(id: secondID)
+        try TestAuthFixture.authJSON(
+            accountID: "account-second",
+            email: "second@example.test",
+            accessToken: "fixture-token-2"
+        ).write(to: secondHome.appendingPathComponent("auth.json"))
+        try await store.addProfile(secondProfile)
 
-        await fixture.model.setPoolEnabled(true)
-        await fixture.model.setPoolStrategy(.roundRobin)
-        try await fixture.model.setPoolAutoCooldownThreshold(5)
+        await model.registerCurrentAccount()
+        await model.waitForWeeklyUsageRefresh()
 
-        let snapBefore = fixture.model.snapshot(includeStrings: false)
+        await model.setPoolEnabled(true)
+        await model.setPoolStrategy(.roundRobin)
+        try await model.setPoolAutoCooldownThreshold(5)
+
+        let snapBefore = model.snapshot(includeStrings: false)
         #expect(snapBefore.pool.enabled == true)
         #expect(snapBefore.pool.strategy == .roundRobin)
         #expect(snapBefore.pool.autoCooldownThreshold == 5)
@@ -209,19 +230,56 @@ struct CredentialPoolTests {
         #expect(snapBefore.pool.healthyCount == 2)
 
         // Disable the only other account and verify switching does not strand or cool down active account.
-        await fixture.model.setAccountPoolDisabled(id: secondID, disabled: true)
-        await fixture.model.switchToNextPoolAccount(cooldownActiveMinutes: 60)
-        #expect(fixture.model.activeAccountID == first)
-        #expect(fixture.model.visibleError != nil)
-        #expect(fixture.model.poolConfig.entry(for: first).cooldownUntil == nil)
+        await model.setAccountPoolDisabled(id: secondID, disabled: true)
+        await model.switchToNextPoolAccount(cooldownActiveMinutes: 60)
+        #expect(model.activeAccountID == first)
+        #expect(model.visibleError != nil)
+        #expect(model.poolConfig.entry(for: first).cooldownUntil == nil)
 
-        // Re-enable and rotate cleanly.
-        fixture.model.dismissError()
-        await fixture.model.setAccountPoolDisabled(id: secondID, disabled: false)
-        let reopened = AccountStore(baseURL: fixture.root.appendingPathComponent("store"), activeHomeURL: fixture.active)
+        // Re-enable and rotate cleanly, putting the previous account on cooldown.
+        model.dismissError()
+        await model.setAccountPoolDisabled(id: secondID, disabled: false)
+        await model.switchToNextPoolAccount(cooldownActiveMinutes: 60)
+        await model.waitForWeeklyUsageRefresh()
+        #expect(model.activeAccountID == secondID)
+        #expect(model.poolConfig.entry(for: secondID).rotationCount == 1)
+        #expect(model.poolConfig.entry(for: first).cooldownReason == .manual)
+
+        let reopened = AccountStore(baseURL: root.appendingPathComponent("store"), activeHomeURL: active)
         let persisted = try await reopened.loadPoolConfig()
         #expect(persisted.enabled == true)
         #expect(persisted.strategy == .roundRobin)
         #expect(persisted.autoCooldownThreshold == 5)
+        #expect(persisted.entry(for: secondID).rotationCount == 1)
+        #expect(persisted.entry(for: first).cooldownReason == .manual)
+    }
+}
+
+private actor PoolMockClient: AccountClient {
+    func readIdentity(profileHome: URL) async throws -> AccountIdentity {
+        let authURL = profileHome.appendingPathComponent("auth.json")
+        if let identity = try? CredentialIdentity.read(from: profileHome) {
+            return identity
+        }
+        if FileManager.default.fileExists(atPath: authURL.path) {
+            let bytes = try Data(contentsOf: authURL)
+            if let identity = try ParsedCredential.decode(bytes).localIdentity {
+                return identity
+            }
+        }
+        return AccountIdentity(accountID: "demo-account", email: "demo@example.test")
+    }
+
+    func readWeeklyUsage(profileHome: URL, expectedAccountID: String?) async throws -> WeeklyUsage {
+        WeeklyUsage(
+            remainingPercent: 80,
+            resetsAt: Date(timeIntervalSince1970: 2_000_000_000),
+            fiveHourRemainingPercent: 75,
+            fiveHourResetsAt: Date(timeIntervalSince1970: 1_900_000_000)
+        )
+    }
+
+    func login(profileHome: URL) async throws -> AccountIdentity {
+        throw CodexClientError.loginFailed("Fixture login is disabled.")
     }
 }
