@@ -9,6 +9,9 @@ private struct Request: Decodable, Sendable {
     var provider: String?
     var note: String?
     var lowUsageThreshold: Int?
+    var autoCooldownThreshold: Int?
+    var cooldownMinutes: Int?
+    var poolStrategy: String?
     var value: Bool?
     var language: String?
     var error: String?
@@ -201,6 +204,31 @@ final class Host {
             await model.setStatusBarUsageWindow(window)
         case "lowUsageThreshold":
             try await model.setLowUsageThreshold(request.lowUsageThreshold)
+        case "poolNext":
+            await model.switchToNextPoolAccount(cooldownActiveMinutes: request.cooldownMinutes)
+        case "poolEnabled":
+            guard let value = request.value else { throw HostError.message("Missing setting.") }
+            await model.setPoolEnabled(value)
+        case "poolStrategy":
+            guard let raw = request.poolStrategy, let strategy = PoolStrategy(rawValue: raw) else {
+                throw HostError.message("Invalid pool strategy.")
+            }
+            await model.setPoolStrategy(strategy)
+        case "poolAutoCooldownThreshold":
+            try await model.setPoolAutoCooldownThreshold(request.autoCooldownThreshold)
+        case "poolSetDisabled":
+            guard let id = request.accountID, let value = request.value else {
+                throw HostError.message("Missing account ID or value.")
+            }
+            await model.setAccountPoolDisabled(id: id, disabled: value)
+        case "poolSetCooldown":
+            guard let id = request.accountID, let minutes = request.cooldownMinutes else {
+                throw HostError.message("Missing account ID or cooldown duration.")
+            }
+            await model.setAccountCooldown(id: id, minutes: minutes)
+        case "poolClearCooldown":
+            guard let id = request.accountID else { throw HostError.message("Missing account ID.") }
+            await model.clearAccountCooldown(id: id)
         case "dismissError": model.dismissError()
         default: throw HostError.message("Unknown host command.")
         }

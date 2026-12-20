@@ -587,12 +587,37 @@ internal static class Program
                 ["provider_codex"] = "Codex", ["provider_antigravity"] = "Antigravity",
                 ["add_antigravity_account"] = "添加 Antigravity 账号", ["cancel_add_antigravity_account"] = "取消添加 Antigravity 账号",
                 ["antigravity_sign_in_hint"] = "将打开浏览器进行 Antigravity 登录。",
-                ["switch_antigravity_body_windows"] = "将更新 Windows 凭据管理器中的 Antigravity CLI 凭据，不影响 Codex Desktop。现有 CLI 会话保持运行，新 CLI 会话将使用所选账号。"
+                ["switch_antigravity_body_windows"] = "将更新 Windows 凭据管理器中的 Antigravity CLI 凭据，不影响 Codex Desktop。现有 CLI 会话保持运行，新 CLI 会话将使用所选账号。",
+                ["settings_pool"] = "凭据池", ["pool_enabled"] = "启用凭据池轮换",
+                ["pool_enabled_hint"] = "按所选策略在健康的 Codex 账号之间切换，并在本地跟踪冷却状态。",
+                ["pool_strategy"] = "轮换策略", ["pool_strategy_fill_first"] = "优先用尽（保留缓存）",
+                ["pool_strategy_round_robin"] = "轮询切换", ["pool_strategy_most_remaining"] = "剩余额度最多",
+                ["pool_strategy_soonest_reset"] = "最快重置", ["pool_auto_cooldown"] = "自动冷却阈值",
+                ["pool_auto_cooldown_off"] = "关闭", ["pool_switch_next"] = "切换到池中下一个账号",
+                ["pool_no_candidate"] = "凭据池中没有其他可用的 Codex 账号。",
+                ["pool_status_cooldown"] = "冷却中", ["pool_status_disabled"] = "已暂停",
+                ["pool_exclude"] = "移出凭据池", ["pool_include"] = "加入凭据池",
+                ["pool_mark_cooldown"] = "冷却 5 小时", ["pool_clear_cooldown"] = "清除冷却"
             });
         }
         public Task SetLowUsageThresholdAsync(int? threshold)
         {
             Commands.Add("lowUsageThreshold:" + threshold);
+            return Task.CompletedTask;
+        }
+        public Task SetPoolStrategyAsync(string strategy)
+        {
+            Commands.Add("poolStrategy:" + strategy);
+            return Task.CompletedTask;
+        }
+        public Task SetPoolAutoCooldownThresholdAsync(int? threshold)
+        {
+            Commands.Add("poolAutoCooldownThreshold:" + threshold);
+            return Task.CompletedTask;
+        }
+        public Task SetAccountCooldownAsync(Guid accountID, int minutes)
+        {
+            Commands.Add($"poolSetCooldown:{accountID}:{minutes}");
             return Task.CompletedTask;
         }
         public Task SetAccountNoteAsync(Guid accountID, string note)

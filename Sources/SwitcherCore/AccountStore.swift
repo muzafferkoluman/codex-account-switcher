@@ -39,6 +39,7 @@ public actor AccountStore: AccountStoring, AntigravityAccountStoring {
     private let legacyBaseURL: URL?
     private let accountsURL: URL
     private let settingsURL: URL
+    private let poolURL: URL
     private let subscriptionCacheURL: URL
     private let usageCacheURL: URL
     private let profilesURL: URL
@@ -49,6 +50,7 @@ public actor AccountStore: AccountStoring, AntigravityAccountStoring {
     private var profileHomeCache: [UUID: URL] = [:]
     private var profileAuthCache: [UUID: URL] = [:]
     private var cachedSettings: (bytes: Data, settings: AppSettings)?
+    private var cachedPoolConfig: (bytes: Data, config: CredentialPoolConfig)?
     private var subscriptionCache: [SubscriptionCacheEntry]?
     private var registry: AccountRegistry?
     private var usageCache: UsageCache?
@@ -119,6 +121,7 @@ public actor AccountStore: AccountStoring, AntigravityAccountStoring {
         self.activeHomeURL = resolvedActive
         self.accountsURL = resolvedBase.appending(path: "accounts.json")
         self.settingsURL = resolvedBase.appending(path: "settings.json")
+        self.poolURL = resolvedBase.appending(path: "pool.json")
         self.subscriptionCacheURL = resolvedBase.appending(path: "subscription-cache.json")
         self.usageCacheURL = resolvedBase.appending(path: "usage-cache.json")
         self.profilesURL = resolvedBase.appending(path: "accounts", directoryHint: .isDirectory)
@@ -238,6 +241,33 @@ public actor AccountStore: AccountStoring, AntigravityAccountStoring {
         mutate(&updated)
         if updated != current || !fileManager.fileExists(atPath: settingsURL.path) {
             try saveSettings(updated)
+        }
+        return updated
+    }
+
+    public func loadPoolConfig() throws -> CredentialPoolConfig {
+        try prepareDirectories()
+        guard fileManager.fileExists(atPath: poolURL.path) else { return .default }
+        let bytes = try readChecked(poolURL)
+        if let cachedPoolConfig, cachedPoolConfig.bytes == bytes { return cachedPoolConfig.config }
+        let config = try Self.decoder.decode(CredentialPoolConfig.self, from: bytes)
+        cachedPoolConfig = (bytes, config)
+        return config
+    }
+
+    public func savePoolConfig(_ config: CredentialPoolConfig) throws {
+        try prepareDirectories()
+        let bytes = try Self.encoder.encode(config)
+        try secureAtomicWrite(bytes, to: poolURL)
+        cachedPoolConfig = (bytes, config)
+    }
+
+    public func updatePoolConfig(_ mutate: @Sendable (inout CredentialPoolConfig) -> Void) throws -> CredentialPoolConfig {
+        let current = try loadPoolConfig()
+        var updated = current
+        mutate(&updated)
+        if updated != current || !fileManager.fileExists(atPath: poolURL.path) {
+            try savePoolConfig(updated)
         }
         return updated
     }

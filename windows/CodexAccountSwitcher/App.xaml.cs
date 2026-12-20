@@ -86,10 +86,31 @@ public partial class App : Application
             trayMenu = new Forms.ContextMenuStrip();
             var openItem = new Forms.ToolStripMenuItem("Codex Account Switcher");
             openItem.Click += (_, _) => { ApplyTheme(); window?.OpenWindow(); };
+            var nextPoolItem = new Forms.ToolStripMenuItem();
+            nextPoolItem.Click += (_, _) => {
+                if (client != null) _ = client.CommandAsync("poolNext");
+            };
             var quitItem = new Forms.ToolStripMenuItem();
             quitItem.Click += (_, _) => _ = QuitAsync();
-            trayMenu.Items.Add(openItem); trayMenu.Items.Add(new Forms.ToolStripSeparator()); trayMenu.Items.Add(quitItem);
-            trayMenu.Opening += (_, _) => { quitItem.Text = client.State.Text("quit"); quitItem.Enabled = !(window?.IsBusy ?? false) && !(native?.IsInstalling ?? false); };
+            trayMenu.Items.Add(openItem);
+            trayMenu.Items.Add(nextPoolItem);
+            trayMenu.Items.Add(new Forms.ToolStripSeparator());
+            trayMenu.Items.Add(quitItem);
+            trayMenu.Opening += (_, _) => {
+                var pool = client.State.Pool;
+                nextPoolItem.Visible = pool?.Enabled == true;
+                if (pool is { Enabled: true } enabledPool) {
+                    var nextRow = enabledPool.NextAccountID is { } nextID
+                        ? client.State.Accounts.FirstOrDefault(r => r.Profile.Id == nextID)
+                        : null;
+                    nextPoolItem.Text = nextRow != null
+                        ? $"{client.State.Text("pool_switch_next")}: {nextRow.DisplayTitle}"
+                        : client.State.Text("pool_no_candidate");
+                    nextPoolItem.Enabled = nextRow != null && !(window?.IsBusy ?? false) && !(native?.IsInstalling ?? false);
+                }
+                quitItem.Text = client.State.Text("quit");
+                quitItem.Enabled = !(window?.IsBusy ?? false) && !(native?.IsInstalling ?? false);
+            };
             tray.ContextMenuStrip = trayMenu;
             tray.MouseClick += (_, args) => {
                 if (args.Button == Forms.MouseButtons.Left) { ApplyTheme(); window?.OpenWindow(); }

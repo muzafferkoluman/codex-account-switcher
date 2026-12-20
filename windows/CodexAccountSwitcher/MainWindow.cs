@@ -152,6 +152,19 @@ public sealed class MainWindow : Window
         }
         if (page == "accounts") {
             var commands = new StackPanel { Orientation = Orientation.Horizontal };
+            if (State.Pool is { Enabled: true } pool) {
+                var nextRow = pool.NextAccountID is { } nextID
+                    ? State.Accounts.FirstOrDefault(r => r.Profile.Id == nextID)
+                    : null;
+                var nextButton = Button("", () => _ = Run("poolNext"), "\uE8AB");
+                nextButton.Margin = new Thickness(0, 0, 8, 0);
+                nextButton.ToolTip = nextRow != null
+                    ? $"{T("pool_switch_next")}: {nextRow.DisplayTitle}"
+                    : T("pool_no_candidate");
+                AutomationProperties.SetName(nextButton, T("pool_switch_next"));
+                nextButton.IsEnabled = !IsBusy && nextRow != null;
+                commands.Children.Add(nextButton);
+            }
             commands.Children.Add(Button(T("manage"), () => Navigate("manage"), "\uE716"));
             var settings = Button("", () => Navigate("settings"), "\uE713");
             settings.Margin = new Thickness(8, 0, 0, 0); settings.ToolTip = T("settings");
@@ -338,6 +351,15 @@ public sealed class MainWindow : Window
                     accountInfo = Pair(accountInfo, resetCredits);
                 }
                 details.Children.Add(accountInfo);
+                if (State.Pool?.Enabled == true && row.PoolEntry is { } poolEntry) {
+                    var now = clock();
+                    var badgeText = FormatPoolBadge(poolEntry, now);
+                    if (badgeText != null) {
+                        var badge = Text(badgeText, 10.5, muted: true);
+                        badge.Foreground = B("Warning");
+                        details.Children.Add(badge);
+                    }
+                }
             }
         }
         if (row.Profile.LabeledEmail is { } email) {
@@ -358,6 +380,26 @@ public sealed class MainWindow : Window
             AutomationProperties.SetName(edit, T("edit_account_note"));
             edit.Margin = new Thickness(0, 0, 6, 0);
             var rowActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            if (State.Pool?.Enabled == true && !row.Profile.IsAntigravity) {
+                var poolEntry = row.PoolEntry ?? new PoolEntrySnapshot();
+                var inCooldown = poolEntry.IsInCooldown(clock());
+                var cooldownBtn = Button("", () => {
+                    if (inCooldown) _ = Run("poolClearCooldown", row.Profile.Id);
+                    else _ = SetCooldownAsync(row.Profile.Id, 300);
+                }, inCooldown ? "\uE823" : "\uE916");
+                cooldownBtn.IsEnabled &= !State.IsAddingAccount;
+                cooldownBtn.ToolTip = T(inCooldown ? "pool_clear_cooldown" : "pool_mark_cooldown");
+                AutomationProperties.SetName(cooldownBtn, T(inCooldown ? "pool_clear_cooldown" : "pool_mark_cooldown"));
+                cooldownBtn.Margin = new Thickness(0, 0, 6, 0);
+                rowActions.Children.Add(cooldownBtn);
+
+                var pauseBtn = Button("", () => _ = Run("poolSetDisabled", row.Profile.Id, value: !poolEntry.Disabled), poolEntry.Disabled ? "\uE768" : "\uE769");
+                pauseBtn.IsEnabled &= !State.IsAddingAccount;
+                pauseBtn.ToolTip = T(poolEntry.Disabled ? "pool_include" : "pool_exclude");
+                AutomationProperties.SetName(pauseBtn, T(poolEntry.Disabled ? "pool_include" : "pool_exclude"));
+                pauseBtn.Margin = new Thickness(0, 0, 6, 0);
+                rowActions.Children.Add(pauseBtn);
+            }
             rowActions.Children.Add(edit);
             rowActions.Children.Add(action);
             Grid.SetColumn(rowActions, 2);
@@ -487,6 +529,25 @@ public sealed class MainWindow : Window
         return warning;
     }
 
+    private async Task SetCooldownAsync(Guid accountID, int minutes)
+    {
+        try { await client.SetAccountCooldownAsync(accountID, minutes); }
+        catch (Exception ex) { localError = ex.Message; Render(preserveScroll: true); }
+    }
+
+    private string? FormatPoolBadge(PoolEntrySnapshot entry, DateTimeOffset now)
+    {
+        if (entry.Disabled) return T("pool_status_disabled");
+        if (entry.IsInCooldown(now) && entry.CooldownUntil is { } until) {
+            var remaining = until - now;
+            var span = remaining.TotalHours >= 1
+                ? $"{(int)remaining.TotalHours}h {remaining.Minutes}m"
+                : $"{Math.Max(1, (int)Math.Ceiling(remaining.TotalMinutes))}m";
+            return $"{T("pool_status_cooldown")} · {span}";
+        }
+        return null;
+    }
+
     private string? Reset(DateTimeOffset? date, bool includeDate = true) => date is { } value
         ? T("resets") + " " + value.ToLocalTime().ToString(includeDate ? "MMM d HH:mm" : "HH:mm", CultureInfo.CurrentCulture)
         : null;
@@ -586,6 +647,43 @@ public sealed class MainWindow : Window
         var reminderRow = Pair(Text(T("low_usage_reminder")), lowUsage);
         reminderRow.Height = 48;
         settings.Children.Add(reminderRow);
+        var poolHeading = Text(T("settings_pool"), 14, bold: true); poolHeading.Margin = new Thickness(0, 20, 0, 0); settings.Children.Add(poolHeading);
+        var pool = State.Pool ?? new PoolSnapshot();
+        Toggle(T("pool_enabled"), pool.Enabled, value => _ = Run("poolEnabled", value: value));
+        var poolStrategies = new[] { "fillFirst", "roundRobin", "mostRemaining", "soonestReset" };
+        var poolStrategyIndex = Math.Max(0, Array.IndexOf(poolStrategies, pool.Strategy));
+        var poolStrategyBox = TrackedComboBox(new[] {
+            T("pool_strategy_fill_first"),
+            T("pool_strategy_round_robin"),
+            T("pool_strategy_most_remaining"),
+            T("pool_strategy_soonest_reset"),
+        }, poolStrategyIndex);
+        AutomationProperties.SetName(poolStrategyBox, T("pool_strategy"));
+        poolStrategyBox.SelectionChanged += async (_, _) => {
+            if (poolStrategyBox.SelectedIndex < 0) return;
+            try { await client.SetPoolStrategyAsync(poolStrategies[poolStrategyBox.SelectedIndex]); }
+            catch (Exception ex) { localError = ex.Message; Render(preserveScroll: true); }
+        };
+        var poolStrategyRow = Pair(Text(T("pool_strategy")), poolStrategyBox);
+        poolStrategyRow.Height = 48;
+        settings.Children.Add(poolStrategyRow);
+        var cooldownValues = new int?[] { null, 0, 1, 2, 5, 10 };
+        var cooldownLabels = cooldownValues.Select(v => v is { } pct ? $"{pct}%" : T("pool_auto_cooldown_off")).ToArray();
+        var cooldownIndex = Math.Max(0, Array.IndexOf(cooldownValues, pool.AutoCooldownThreshold));
+        var cooldownBox = TrackedComboBox(cooldownLabels, cooldownIndex);
+        AutomationProperties.SetName(cooldownBox, T("pool_auto_cooldown"));
+        cooldownBox.SelectionChanged += async (_, _) => {
+            if (cooldownBox.SelectedIndex < 0) return;
+            try { await client.SetPoolAutoCooldownThresholdAsync(cooldownValues[cooldownBox.SelectedIndex]); }
+            catch (Exception ex) { localError = ex.Message; Render(preserveScroll: true); }
+        };
+        var cooldownRow = Pair(Text(T("pool_auto_cooldown")), cooldownBox);
+        cooldownRow.Height = 48;
+        settings.Children.Add(cooldownRow);
+        var poolHint = Text(T("pool_enabled_hint"), 10.5, muted: true);
+        poolHint.TextWrapping = TextWrapping.Wrap;
+        poolHint.Margin = new Thickness(0, 0, 0, 6);
+        settings.Children.Add(poolHint);
         var heading = Text(T("settings_updates"), 14, bold: true); heading.Margin = new Thickness(0, 20, 0, 0); settings.Children.Add(heading);
         Toggle(T("automatically_check_updates"), native.AutomaticallyCheckUpdates, value => native.AutomaticallyCheckUpdates = value);
         string hintText;

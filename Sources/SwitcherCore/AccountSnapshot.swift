@@ -12,6 +12,7 @@ public struct AccountSnapshot: Encodable, Sendable {
         public let subscriptionView: SubscriptionPresentation
         /// The saved login fell back to another workspace; choose the workspace again in Codex.
         public let workspaceReverted: Bool
+        public let poolEntry: PoolEntrySnapshot
     }
     public let accounts: [Row]
     public let activeAccountID: UUID?
@@ -19,6 +20,7 @@ public struct AccountSnapshot: Encodable, Sendable {
     public let activeRemainingPercent: Int?
     public let activeUsageWindow: StatusBarUsageWindow?
     public let settings: AppSettings
+    public let pool: PoolSnapshot
     public let isMutating: Bool
     public let isAddingAccount: Bool
     public let addingProvider: AccountProvider?
@@ -29,8 +31,23 @@ public struct AccountSnapshot: Encodable, Sendable {
 }
 
 extension AccountController {
-    public func snapshot(includeStrings: Bool) -> AccountSnapshot {
-        AccountSnapshot(
+    public func snapshot(includeStrings: Bool, now: Date = Date()) -> AccountSnapshot {
+        var usages: [UUID: WeeklyUsage] = [:]
+        usages.reserveCapacity(usageStates.count)
+        for (id, state) in usageStates {
+            if let displayed = state.displayedUsage {
+                usages[id] = displayed
+            }
+        }
+        let poolSnapshot = poolConfig.makeSnapshot(
+            accounts: accounts,
+            activeID: activeAccountID,
+            usages: usages,
+            window: settings.statusBarUsageWindow,
+            revertedIDs: revertedWorkspaceAccountIDs,
+            at: now
+        )
+        return AccountSnapshot(
             accounts: accounts.map { account in
                 let usageState = usageStates[account.id]
                 let subState = subscriptionStates[account.id] ?? .idle
@@ -43,7 +60,8 @@ extension AccountController {
                     usageError: usageState?.presentationError,
                     usageStatus: usageState?.presentationStatus ?? "idle",
                     subscriptionView: SubscriptionPresentation(state: subState, historical: historical),
-                    workspaceReverted: revertedWorkspaceAccountIDs.contains(account.id)
+                    workspaceReverted: revertedWorkspaceAccountIDs.contains(account.id),
+                    poolEntry: PoolEntrySnapshot(state: poolConfig.entry(for: account.id), at: now)
                 )
             },
             activeAccountID: activeAccountID,
@@ -51,6 +69,7 @@ extension AccountController {
             activeRemainingPercent: activeRemainingPercent,
             activeUsageWindow: activeUsageWindow,
             settings: settings,
+            pool: poolSnapshot,
             isMutating: isMutating,
             isAddingAccount: isAddingAccount,
             addingProvider: addingProvider,

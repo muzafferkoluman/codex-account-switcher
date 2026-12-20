@@ -47,6 +47,10 @@ open class AccountController {
         willSet { if newValue != settings { prepareForMutation() } }
         didSet { if settings != oldValue { finishMutation() } }
     }
+    public private(set) var poolConfig: CredentialPoolConfig = .default {
+        willSet { if newValue != poolConfig { prepareForMutation() } }
+        didSet { if poolConfig != oldValue { finishMutation() } }
+    }
     public private(set) var isMutating = false {
         willSet { if newValue != isMutating { prepareForMutation() } }
         didSet { if isMutating != oldValue { finishMutation() } }
@@ -90,6 +94,7 @@ open class AccountController {
     private var isBackgroundUsageRefreshEnabled = false
     private var addAccountTask: Task<Void, Never>?
     private var settingsSaveTail: Task<Void, Never>?
+    private var poolSaveTail: Task<Void, Never>?
     private var autoReset: AutoReset?
     private var resetExpiryTask: Task<Void, Never>?
     private var hasPendingResetCheck = false
@@ -233,9 +238,19 @@ open class AccountController {
         defer { isMutating = false }
         do {
             let loadedSettings = try await store.loadSettings()
+            let loadedPool = try await store.loadPoolConfig()
             let loadedRegistry = try await store.loadRegistry()
+            let now = Date()
+            let validIDs = Set(loadedRegistry.accounts.map(\.id))
+            var cleanedPool = loadedPool
+            let prunedCooldowns = cleanedPool.pruneExpiredCooldowns(at: now)
+            let prunedRemoved = cleanedPool.pruneRemovedAccounts(validIDs: validIDs)
+            if prunedCooldowns || prunedRemoved {
+                try? await store.savePoolConfig(cleanedPool)
+            }
             withBatchedUpdates {
                 settings = loadedSettings
+                poolConfig = cleanedPool
                 apply(loadedRegistry)
             }
             try await syncActiveIdentity()
@@ -428,6 +443,9 @@ open class AccountController {
                             finalUsage = usage
                         }
                         cacheEntries.append(UsageCacheEntry(profileID: id, usage: finalUsage, fetchedAt: Date()))
+                        if account.provider == .codex {
+                            await observePoolUsage(accountID: id, usage: finalUsage)
+                        }
                         notifyIfLowUsage(for: account, previous: previous)
                     case let .failure(id, message):
                         guard let account = accounts.first(where: { $0.id == id }) else { continue }
@@ -822,6 +840,10 @@ open class AccountController {
             withBatchedUpdates {
                 apply(registry)
             }
+            let validIDs = Set(registry.accounts.map(\.id))
+            await enqueuePoolUpdate { config in
+                _ = config.pruneRemovedAccounts(validIDs: validIDs)
+            }
         } catch {
             reportError(error)
         }
@@ -894,6 +916,118 @@ open class AccountController {
                 try await self.store.appendResetExpiryLog([ResetExpiryEvent(timestamp: Date(), event: "disabled")])
             }
         }
+    }
+
+    public func setPoolEnabled(_ enabled: Bool) async {
+        await enqueuePoolUpdate { $0.enabled = enabled }
+    }
+
+    public func setPoolStrategy(_ strategy: PoolStrategy) async {
+        await enqueuePoolUpdate { $0.strategy = strategy }
+    }
+
+    public func setPoolAutoCooldownThreshold(_ threshold: Int?) async throws {
+        if let threshold, !CredentialPoolConfig.autoCooldownThresholdRange.contains(threshold) {
+            throw PoolError(message: "Pool auto cooldown threshold must be between 0% and 50%.")
+        }
+        try await enqueueThrowingPoolUpdate { $0.autoCooldownThreshold = threshold }
+    }
+
+    public func setAccountPoolDisabled(id: UUID, disabled: Bool) async {
+        await enqueuePoolUpdate { $0.setDisabled(disabled, for: id) }
+    }
+
+    public func setAccountCooldown(id: UUID, minutes: Int, now: Date = Date()) async {
+        guard minutes > 0 else {
+            await clearAccountCooldown(id: id)
+            return
+        }
+        let until = now.addingTimeInterval(TimeInterval(minutes) * 60)
+        await enqueuePoolUpdate { $0.setCooldown(until: until, reason: .manual, for: id) }
+    }
+
+    public func clearAccountCooldown(id: UUID) async {
+        await enqueuePoolUpdate { $0.clearCooldown(for: id) }
+    }
+
+    public func switchToNextPoolAccount(cooldownActiveMinutes: Int? = nil, now: Date = Date()) async {
+        guard !isMutating, !isAddingAccount else { return }
+        var currentPool = poolConfig
+        let pruned = currentPool.pruneExpiredCooldowns(at: now)
+        if pruned {
+            await enqueuePoolUpdate { _ = $0.pruneExpiredCooldowns(at: now) }
+        }
+        var usages: [UUID: WeeklyUsage] = [:]
+        usages.reserveCapacity(usageStates.count)
+        for (id, state) in usageStates {
+            if let displayed = state.displayedUsage {
+                usages[id] = displayed
+            }
+        }
+        guard let next = currentPool.nextCandidate(
+            accounts: accounts,
+            activeID: activeAccountID,
+            usages: usages,
+            window: settings.statusBarUsageWindow,
+            revertedIDs: revertedWorkspaceAccountIDs,
+            provider: .codex,
+            at: now
+        ) else {
+            visibleError = OperationError(
+                stage: nil,
+                titleKey: "operation_failed",
+                messageKey: "pool_no_candidate",
+                message: text("pool_no_candidate"),
+                underlyingDescription: nil
+            )
+            return
+        }
+        let previousActiveID = activeAccountID
+        await switchAccount(to: next.id)
+        if activeAccountID == next.id {
+            await enqueuePoolUpdate { config in
+                _ = config.pruneExpiredCooldowns(at: now)
+                if let minutes = cooldownActiveMinutes, minutes > 0, let prev = previousActiveID {
+                    config.setCooldown(
+                        until: now.addingTimeInterval(TimeInterval(minutes) * 60),
+                        reason: .manual,
+                        for: prev
+                    )
+                }
+                config.recordRotation(for: next.id, at: now)
+            }
+        }
+    }
+
+    private func observePoolUsage(accountID: UUID, usage: WeeklyUsage, now: Date = Date()) async {
+        guard poolConfig.enabled else { return }
+        let window = settings.statusBarUsageWindow
+        await enqueuePoolUpdate { config in
+            _ = config.pruneExpiredCooldowns(at: now)
+            _ = config.observeUsage(accountID: accountID, usage: usage, window: window, at: now)
+        }
+    }
+
+    private func enqueuePoolUpdate(_ mutate: @escaping @Sendable (inout CredentialPoolConfig) -> Void) async {
+        do {
+            try await enqueueThrowingPoolUpdate(mutate)
+        } catch {
+            reportError(error)
+        }
+    }
+
+    private func enqueueThrowingPoolUpdate(_ mutate: @escaping @Sendable (inout CredentialPoolConfig) -> Void) async throws {
+        let previous = poolSaveTail
+        let task = Task<Void, any Error> { @MainActor [weak self] in
+            await previous?.value
+            guard let self else { return }
+            let updated = try await self.store.updatePoolConfig(mutate)
+            self.poolConfig = updated
+        }
+        poolSaveTail = Task<Void, Never> {
+            _ = try? await task.value
+        }
+        try await task.value
     }
 
     private func enqueueSettingsUpdate(
@@ -1166,6 +1300,11 @@ open class AccountController {
 }
 
 private struct AutoResetError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+private struct PoolError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
 }

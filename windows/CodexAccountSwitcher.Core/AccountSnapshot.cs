@@ -108,6 +108,25 @@ public sealed record SubscriptionPresentation(
     }
 }
 
+public sealed record PoolEntrySnapshot(
+    bool Disabled = false,
+    DateTimeOffset? CooldownUntil = null,
+    string? CooldownReason = null,
+    int RotationCount = 0,
+    DateTimeOffset? LastRotatedAt = null)
+{
+    public bool IsInCooldown(DateTimeOffset now) => CooldownUntil is { } until && until > now;
+}
+
+public sealed record PoolSnapshot(
+    bool Enabled = false,
+    string Strategy = "fillFirst",
+    int? AutoCooldownThreshold = 0,
+    Guid? NextAccountID = null,
+    int HealthyCount = 0,
+    int CooldownCount = 0,
+    int DisabledCount = 0);
+
 public sealed record AccountRow(
     Profile Profile,
     string Initials,
@@ -116,7 +135,8 @@ public sealed record AccountRow(
     string UsageStatus = "loaded",
     string? Title = null,
     SubscriptionPresentation? SubscriptionView = null,
-    bool WorkspaceReverted = false)
+    bool WorkspaceReverted = false,
+    PoolEntrySnapshot? PoolEntry = null)
 {
     public string DisplayTitle => !string.IsNullOrEmpty(Title)
         ? Title
@@ -138,7 +158,8 @@ public sealed record AccountSnapshot(
     string? ActiveUsageWindow = null,
     Guid? ActiveAntigravityAccountID = null,
     bool AntigravityActiveIdentityConfirmed = true,
-    string? AddingProvider = null)
+    string? AddingProvider = null,
+    PoolSnapshot? Pool = null)
 {
     public static AccountSnapshot Empty { get; } = new([], null, new(), false, false, true, null, []);
     public bool IsActive(Profile profile) => profile.IsAntigravity
@@ -154,6 +175,9 @@ public interface IAccountClient
     event Action? Changed;
     Task SetAccountNoteAsync(Guid accountID, string note);
     Task SetLowUsageThresholdAsync(int? threshold);
+    Task SetPoolStrategyAsync(string strategy);
+    Task SetPoolAutoCooldownThresholdAsync(int? threshold);
+    Task SetAccountCooldownAsync(Guid accountID, int minutes);
     Task CommandAsync(string command, Guid? accountID = null, bool? value = null, string? language = null,
         Guid? targetAccountID = null, string? provider = null);
 }

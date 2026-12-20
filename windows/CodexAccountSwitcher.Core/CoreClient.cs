@@ -22,6 +22,9 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
         [property: JsonPropertyName("provider")] string? Provider = null,
         [property: JsonPropertyName("note")] string? Note = null,
         [property: JsonPropertyName("lowUsageThreshold")] int? LowUsageThreshold = null,
+        [property: JsonPropertyName("autoCooldownThreshold")] int? AutoCooldownThreshold = null,
+        [property: JsonPropertyName("cooldownMinutes")] int? CooldownMinutes = null,
+        [property: JsonPropertyName("poolStrategy")] string? PoolStrategy = null,
         [property: JsonPropertyName("value")] bool? Value = null,
         [property: JsonPropertyName("language")] string? Language = null,
         [property: JsonPropertyName("error")] string? Error = null);
@@ -70,6 +73,15 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
 
     public Task SetLowUsageThresholdAsync(int? threshold)
         => SendAsync(id => new HostCommand(id, "lowUsageThreshold", LowUsageThreshold: threshold));
+
+    public Task SetPoolStrategyAsync(string strategy)
+        => SendAsync(id => new HostCommand(id, "poolStrategy", PoolStrategy: strategy));
+
+    public Task SetPoolAutoCooldownThresholdAsync(int? threshold)
+        => SendAsync(id => new HostCommand(id, "poolAutoCooldownThreshold", AutoCooldownThreshold: threshold));
+
+    public Task SetAccountCooldownAsync(Guid accountID, int minutes)
+        => SendAsync(id => new HostCommand(id, "poolSetCooldown", AccountID: accountID, CooldownMinutes: minutes));
 
     private async Task SendAsync(Func<int, HostCommand> buildCommand)
     {
